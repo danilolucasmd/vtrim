@@ -37,7 +37,13 @@ It is meant to be launched from a file manager such as yazi, with the highlighte
 
 ### Visual mode
 
-Moving with `h` / `l` extends the new selection; `v`, `enter` or `esc` keeps it. Playback here does not skip cut parts, so you can watch them while selecting. Selections never nest: a new one that overlaps others joins them, and one fully inside another does nothing.
+| Key | Action |
+| --- | --- |
+| `h` / `l` (hold) | Extend the new selection |
+| `space` | Play / pause, without skipping cut parts so you can watch them while selecting |
+| `v` / `enter` / `esc` | Keep the selection and go back to normal mode |
+
+Selections never nest: a new one that overlaps others joins them, and one fully inside another does nothing.
 
 ### Insert mode
 
