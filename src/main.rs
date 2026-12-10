@@ -412,7 +412,7 @@ impl App {
             (Mode::Normal, 'b') => self.jump_selection(false),
             (Mode::Normal, '^') => self.seek(0.0),
             (Mode::Normal, '$') => self.seek(self.duration),
-            (Mode::Normal, 'x' | 'd') => {
+            (Mode::Normal, 'x') => {
                 if !self.marks.remove_at(self.pos) {
                     self.toast("No selection under the playhead", true);
                 }

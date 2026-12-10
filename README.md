@@ -29,7 +29,7 @@ It is meant to be launched from a file manager such as yazi, with the highlighte
 | `v` | Visual mode: start a new selection at the playhead |
 | `i` | Insert mode: edit the selection under the playhead |
 | `c` | Split the selection under the playhead in two |
-| `x` / `d` | Delete the selection under the playhead |
+| `x` | Delete the selection under the playhead |
 | `u` / `ctrl+r` | Undo / redo |
 | `+` / `-` | Zoom the timeline in / out around the playhead |
 | `s` | Save: pick Override or Save as `name (1).ext` with `j` / `k`, confirm with `enter`, cancel with `esc` |
