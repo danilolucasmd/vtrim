@@ -122,8 +122,8 @@ keymap!(InsertKeys, Insert {
 });
 
 keymap!(PromptKeys, Prompt {
-    up => Up = ["k"] "Override",
-    down => Down = ["j"] "Save as",
+    up => Up = ["k"] "Move up the list",
+    down => Down = ["j"] "Move down the list",
     confirm => Confirm = ["enter"] "Confirm",
     cancel => Cancel = ["esc"] "Cancel",
 });
