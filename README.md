@@ -34,6 +34,7 @@ It is meant to be launched from a file manager such as yazi, with the highlighte
 | `+` / `-` | Zoom the timeline in / out around the playhead |
 | `s` | Save: pick Override or Save as `name (1).ext` with `j` / `k`, confirm with `enter`, cancel with `esc` |
 | `y` | Copy the open video file to the clipboard |
+| `?` | Show every key, as currently configured |
 
 ### Visual mode
 
@@ -41,7 +42,8 @@ It is meant to be launched from a file manager such as yazi, with the highlighte
 | --- | --- |
 | `h` / `l` (hold) | Extend the new selection |
 | `space` | Play / pause, without skipping cut parts so you can watch them while selecting |
-| `v` / `enter` / `esc` | Keep the selection and go back to normal mode |
+| `enter` | Keep the selection and go back to normal mode |
+| `v` / `esc` | Cancel the selection and go back to normal mode |
 
 Selections never nest: a new one that overlaps others joins them, and one fully inside another does nothing.
 

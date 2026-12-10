@@ -50,10 +50,13 @@ zoom_in = ["+"]
 zoom_out = ["-"]
 save = ["s"]
 copy = ["y"]
+help = ["?"]
 
 [keys.visual]
 play_pause = ["space"]
-keep = ["v", "enter", "esc"]
+# Keeps the new selection; cancel drops it. Both go back to normal mode.
+keep = ["enter"]
+cancel = ["v", "esc"]
 
 [keys.insert]
 start_edge = ["^"]

@@ -56,9 +56,17 @@ enum OneOrMany {
 }
 
 macro_rules! keymap {
-    ($name:ident, $action:ident { $($field:ident => $variant:ident = [$($key:literal),*]),* $(,)? }) => {
+    ($name:ident, $action:ident { $($field:ident => $variant:ident = [$($key:literal),*] $desc:literal),* $(,)? }) => {
         #[derive(Clone, Copy, PartialEq, Debug)]
         pub enum $action { $($variant),* }
+
+        impl $action {
+            pub const ALL: &[$action] = &[$($action::$variant),*];
+
+            pub fn describe(self) -> &'static str {
+                match self { $($action::$variant => $desc),* }
+            }
+        }
 
         #[derive(Deserialize)]
         #[serde(default, deny_unknown_fields)]
@@ -81,41 +89,43 @@ macro_rules! keymap {
 }
 
 keymap!(NormalKeys, Normal {
-    play_pause => PlayPause = ["space"],
-    slide_left => SlideLeft = ["h"],
-    slide_right => SlideRight = ["l"],
-    visual => Visual = ["v"],
-    insert => Insert = ["i"],
-    split => Split = ["c"],
-    next_selection => NextSelection = ["w"],
-    prev_selection => PrevSelection = ["b"],
-    video_start => VideoStart = ["^"],
-    video_end => VideoEnd = ["$"],
-    delete => Delete = ["x"],
-    undo => Undo = ["u"],
-    redo => Redo = ["ctrl+r"],
-    zoom_in => ZoomIn = ["+"],
-    zoom_out => ZoomOut = ["-"],
-    save => Save = ["s"],
-    copy => Copy = ["y"],
+    play_pause => PlayPause = ["space"] "Play / pause",
+    slide_left => SlideLeft = ["h"] "Slide back (hold)",
+    slide_right => SlideRight = ["l"] "Slide forward (hold)",
+    visual => Visual = ["v"] "Start a new selection",
+    insert => Insert = ["i"] "Edit the selection under the playhead",
+    split => Split = ["c"] "Split the selection",
+    next_selection => NextSelection = ["w"] "Next selection",
+    prev_selection => PrevSelection = ["b"] "Previous selection",
+    video_start => VideoStart = ["^"] "Start of the video",
+    video_end => VideoEnd = ["$"] "End of the video",
+    delete => Delete = ["x"] "Delete the selection",
+    undo => Undo = ["u"] "Undo",
+    redo => Redo = ["ctrl+r"] "Redo",
+    zoom_in => ZoomIn = ["+"] "Zoom in",
+    zoom_out => ZoomOut = ["-"] "Zoom out",
+    save => Save = ["s"] "Save",
+    copy => Copy = ["y"] "Copy the file to the clipboard",
+    help => Help = ["?"] "Show these keys",
 });
 
 keymap!(VisualKeys, Visual {
-    play_pause => PlayPause = ["space"],
-    keep => Keep = ["v", "enter", "esc"],
+    play_pause => PlayPause = ["space"] "Play / pause (cut parts included)",
+    keep => Keep = ["enter"] "Keep the selection",
+    cancel => Cancel = ["v", "esc"] "Cancel",
 });
 
 keymap!(InsertKeys, Insert {
-    start_edge => StartEdge = ["^"],
-    end_edge => EndEdge = ["$"],
-    exit => Exit = ["esc"],
+    start_edge => StartEdge = ["^"] "Edit the start edge",
+    end_edge => EndEdge = ["$"] "Edit the end edge",
+    exit => Exit = ["esc"] "Back to normal mode",
 });
 
 keymap!(PromptKeys, Prompt {
-    up => Up = ["k"],
-    down => Down = ["j"],
-    confirm => Confirm = ["enter"],
-    cancel => Cancel = ["esc"],
+    up => Up = ["k"] "Override",
+    down => Down = ["j"] "Save as",
+    confirm => Confirm = ["enter"] "Confirm",
+    cancel => Cancel = ["esc"] "Cancel",
 });
 
 #[derive(Deserialize, Default)]
@@ -166,6 +176,20 @@ impl KeySpec {
         match self {
             KeySpec::Char(c) => named_key(&c.to_string()),
             KeySpec::Named { key, .. } => Some(*key),
+        }
+    }
+
+    pub fn label(&self) -> String {
+        match *self {
+            KeySpec::Char(c) => c.to_string(),
+            KeySpec::Named { key, ctrl, alt, shift } => {
+                let name = match key {
+                    Key::Escape => "esc".to_string(),
+                    other => other.name().to_lowercase(),
+                };
+                let mods = [(ctrl, "ctrl+"), (alt, "alt+"), (shift, "shift+")];
+                mods.iter().filter(|m| m.0).map(|m| m.1).collect::<String>() + &name
+            }
         }
     }
 

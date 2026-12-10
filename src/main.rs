@@ -145,6 +145,7 @@ struct App {
     thumbs: Thumbs,
     thumb_key: (u64, u64),
     confirm: Option<Confirm>,
+    help: bool,
     /// While h/l is held: whether playback resumes on release, and when the playhead last moved.
     slide: Option<(bool, Instant)>,
     export: Option<(Receiver<ExportMsg>, String)>,
@@ -179,6 +180,7 @@ impl App {
             thumbs: Thumbs::new(&cc.egui_ctx),
             thumb_key: (0, 0),
             confirm: None,
+            help: false,
             slide: None,
             export: None,
             toast: config_errors.first().map(|e| Toast {
@@ -207,7 +209,9 @@ impl App {
                 }
                 mpv::Event::PlaybackRestart => self.seeking = false,
                 mpv::Event::Double(name, v) => match name.as_str() {
-                    "time-pos" if !self.seeking && self.slide.is_none() => self.pos = v,
+                    // While paused the playhead keeps the exact time it was moved to: mpv reports
+                    // the shown frame's time, which can sit just before a selection's start.
+                    "time-pos" if !self.seeking && self.slide.is_none() && !self.paused => self.pos = v,
                     "duration" => self.duration = v,
                     "container-fps" if v > 0.0 => self.fps = v,
                     "video-params/aspect" if v > 0.0 => self.aspect = v,
@@ -271,8 +275,16 @@ impl App {
         if start { r.start } else { (r.end - self.frame_dur()).max(r.start) }
     }
 
+    /// The selection under the playhead, allowing half a frame of slack on either side.
+    fn selection_at_playhead(&self) -> Option<usize> {
+        let slack = self.frame_dur() / 2.0;
+        self.marks.index_at(self.pos).or_else(|| {
+            self.marks.index_at(self.pos + slack).or_else(|| self.marks.index_at(self.pos - slack))
+        })
+    }
+
     fn enter_insert(&mut self) {
-        let Some(index) = self.marks.index_at(self.pos) else {
+        let Some(index) = self.selection_at_playhead() else {
             self.toast("No selection under the playhead", true);
             return;
         };
@@ -466,6 +478,12 @@ impl App {
     fn on_press(&mut self, ctx: &egui::Context, press: Press) {
         use config::{Insert, Normal, Prompt, Visual};
         let keys = config::bindings();
+        if self.help {
+            let close = matches!(lookup(&keys.normal, press), Some(Normal::Help))
+                || matches!(press, Press::Char('q') | Press::Key(Key::Escape, _));
+            self.help &= !close;
+            return;
+        }
         if let Some(confirm) = &mut self.confirm {
             match lookup(&keys.prompt, press) {
                 Some(Prompt::Up) => confirm.overwrite = true,
@@ -485,6 +503,7 @@ impl App {
             Mode::Visual { .. } => match lookup(&keys.visual, press) {
                 Some(Visual::PlayPause) => self.play_pause(),
                 Some(Visual::Keep) => self.end_visual(),
+                Some(Visual::Cancel) => self.mode = Mode::Normal,
                 None => {}
             },
             Mode::Insert { index, .. } => match lookup(&keys.insert, press) {
@@ -507,7 +526,8 @@ impl App {
                 Some(Normal::VideoStart) => self.seek(0.0),
                 Some(Normal::VideoEnd) => self.seek(self.duration),
                 Some(Normal::Delete) => {
-                    if !self.marks.remove_at(self.pos) {
+                    let at = self.selection_at_playhead().map(|i| self.marks.ranges()[i].start);
+                    if !at.is_some_and(|t| self.marks.remove_at(t)) {
                         self.toast("No selection under the playhead", true);
                     }
                 }
@@ -523,6 +543,7 @@ impl App {
                 }
                 Some(Normal::Save) => self.ask_save(),
                 Some(Normal::Copy) => self.copy_to_clipboard(),
+                Some(Normal::Help) => self.help = true,
                 Some(Normal::SlideLeft | Normal::SlideRight | Normal::ZoomIn | Normal::ZoomOut) | None => {}
             },
         }
@@ -948,6 +969,83 @@ impl App {
         }
     }
 
+    fn paint_help(&self, ui: &egui::Ui, screen: Rect) {
+        use config::{Insert, Normal, Prompt, Visual};
+        if !self.help {
+            return;
+        }
+        fn rows<A: Copy + PartialEq>(bindings: &[(config::KeySpec, A)], all: &[A], describe: fn(A) -> &'static str) -> Vec<(Vec<String>, String)> {
+            all.iter()
+                .map(|&a| {
+                    let keys = bindings.iter().filter(|(_, b)| *b == a).map(|(k, _)| k.label()).collect();
+                    (keys, describe(a).to_string())
+                })
+                .filter(|(keys, _): &(Vec<String>, String)| !keys.is_empty())
+                .collect()
+        }
+        let keys = config::bindings();
+        let mut insert = rows(&keys.insert, Insert::ALL, Insert::describe);
+        let slide: Vec<String> = keys
+            .normal
+            .iter()
+            .filter(|(_, a)| matches!(a, Normal::SlideLeft | Normal::SlideRight))
+            .map(|(k, _)| k.label())
+            .collect();
+        insert.insert(0, (slide.clone(), "Move the edge (hold)".into()));
+        insert.insert(1, (slide.iter().map(|k| format!("shift+{k}")).collect(), "Move the whole selection (hold)".into()));
+        let sections = [
+            ("Normal", rows(&keys.normal, Normal::ALL, Normal::describe)),
+            ("Visual", rows(&keys.visual, Visual::ALL, Visual::describe)),
+            ("Insert", insert),
+            ("Save prompt", rows(&keys.prompt, Prompt::ALL, Prompt::describe)),
+        ];
+
+        let painter = ui.painter();
+        let (row_h, head_h, col_w, gap) = (24.0, 34.0, 380.0, 28.0);
+        let two_columns = screen.width() >= 2.0 * col_w + gap + 4.0 * pad();
+        let height = |list: &[(&str, Vec<(Vec<String>, String)>)]| -> f32 {
+            list.iter().map(|(_, r)| head_h + r.len() as f32 * row_h + 10.0).sum()
+        };
+        let columns: Vec<&[(&str, Vec<(Vec<String>, String)>)]> =
+            if two_columns { vec![&sections[..1], &sections[1..]] } else { vec![&sections[..]] };
+        let content_h = columns.iter().map(|c| height(c)).fold(0.0, f32::max);
+        let width = columns.len() as f32 * col_w + (columns.len() - 1) as f32 * gap + 48.0;
+        let panel = Rect::from_center_size(screen.center(), vec2(width, content_h + 70.0));
+        painter.rect_filled(screen, 0, Color32::from_black_alpha(150));
+        painter.rect_filled(panel, CornerRadius::same(radius()), PANEL);
+        painter.text(panel.left_top() + vec2(24.0, 28.0), Align2::LEFT_CENTER, "Keys", FontId::proportional(20.0), Color32::WHITE);
+        painter.text(
+            panel.right_top() + vec2(-24.0, 28.0),
+            Align2::RIGHT_CENTER,
+            "? or esc to close",
+            FontId::proportional(13.0),
+            Color32::from_gray(140),
+        );
+        let mono = FontId::monospace(13.0);
+        for (c, column) in columns.iter().enumerate() {
+            let mut y = panel.top() + 58.0;
+            let x0 = panel.left() + 24.0 + c as f32 * (col_w + gap);
+            for (title, list) in column.iter() {
+                painter.text(pos2(x0, y + 14.0), Align2::LEFT_CENTER, *title, FontId::proportional(15.0), accent());
+                y += head_h;
+                for (labels, desc) in list {
+                    let mut x = x0;
+                    for label in labels {
+                        let galley = painter.layout_no_wrap(label.clone(), mono.clone(), Color32::WHITE);
+                        let chip = Rect::from_min_size(pos2(x, y + 1.0), vec2(galley.size().x + 12.0, row_h - 4.0));
+                        painter.rect_filled(chip, CornerRadius::same(5), Color32::from_white_alpha(22));
+                        painter.galley(chip.center() - galley.size() / 2.0, galley, Color32::WHITE);
+                        x = chip.right() + 5.0;
+                    }
+                    let text_x = (x0 + 150.0).max(x + 6.0);
+                    painter.text(pos2(text_x, y + row_h / 2.0 - 1.0), Align2::LEFT_CENTER, desc, FontId::proportional(14.0), Color32::from_gray(205));
+                    y += row_h;
+                }
+                y += 10.0;
+            }
+        }
+    }
+
     fn paint_toast(&mut self, ui: &egui::Ui, timeline: Rect) {
         let Some(toast) = &self.toast else { return };
         let age = toast.at.elapsed().as_secs_f32();
@@ -990,7 +1088,7 @@ impl eframe::App for App {
             pos2(screen.right() - pad(), screen.bottom() - pad()),
         );
         let video_resp = ui.interact(screen, ui.scope_id().with("video"), Sense::click());
-        if self.export.is_none() && self.confirm.is_none() {
+        if self.export.is_none() && self.confirm.is_none() && !self.help {
             self.timeline_input(ui, timeline);
             if video_resp.clicked() {
                 self.play_pause();
@@ -1007,6 +1105,7 @@ impl eframe::App for App {
         self.paint_hud(&painter, timeline);
         self.paint_toast(ui, timeline);
         self.paint_dialogs(ui, screen);
+        self.paint_help(ui, screen);
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

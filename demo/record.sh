@@ -22,6 +22,9 @@ hyprctl dispatch 'hl.dsp.window.resize({ x = 1280, y = 720 })' >/dev/null
 hyprctl dispatch 'hl.dsp.window.center()' >/dev/null
 sleep 0.8
 geo=$(active '"%d,%d %dx%d" % (*d["at"], *d["size"])')
+# Park the pointer in the screen's bottom right corner so it stays out of the recording.
+corner=$(hyprctl monitors -j | python3 -c 'import json,sys; m=[m for m in json.load(sys.stdin) if m["focused"]][0]; print("x = %d, y = %d" % (m["x"] + m["width"] / m["scale"] - 2, m["y"] + m["height"] / m["scale"] - 2))')
+hyprctl dispatch "hl.dsp.cursor.move({ $corner })" >/dev/null
 
 : > "$W/steps.txt"
 : > "$W/keys.txt"
@@ -38,6 +41,7 @@ key() { local label=$1; shift; local a; a=$(now); wtype "$@"; echo "$a|$(now)|$l
 
 sleep 1.0
 step "play and pause"; key "space" " "; sleep 1.6; key "space" " "; sleep 0.7
+step "every key at a glance"; key "?" 'q?'; sleep 2.6; key "esc" -k Escape; sleep 0.6
 step "slide the playhead"; key "L" -P l -s 500 -p l; sleep 0.7
 step "insert mode: edit the selection"; key "i" i; sleep 0.9
 step "move the start edge"; key "L" -P l -s 400 -p l; sleep 0.7
@@ -51,7 +55,7 @@ step "previous selection"; key "b" b; sleep 0.9
 step "next selection"; key "w" w; sleep 0.9
 step "delete it"; key "x" x; sleep 1.0
 step "undo"; key "u" u; sleep 1.0
-step "keep another part"; key "L" -P l -s 800 -p l; sleep 0.3; key "v" v; sleep 0.4; key "L" -P l -s 350 -p l; sleep 0.3; key "v" v; sleep 1.0
+step "keep another part"; key "L" -P l -s 800 -p l; sleep 0.3; key "v" v; sleep 0.4; key "L" -P l -s 350 -p l; sleep 0.3; key "enter" -k Return; sleep 1.0
 step "zoom in and out"; key "+" +; sleep 0.6; key "+" +; sleep 0.9; key "-" -- -; sleep 0.5; key "-" -- -; sleep 0.8
 step "save"; key "s" s; sleep 1.2
 step "override or save as"; key "j" j; sleep 1.0
