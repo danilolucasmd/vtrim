@@ -40,6 +40,7 @@ Moving with `h` / `l` extends the new selection; `v`, `enter` or `esc` keeps it.
 | Key | Action |
 | --- | --- |
 | `h` / `l` (hold) | Move the active edge; the video shows the frame at that edge |
+| `shift+h` / `shift+l` (hold) | Move the whole selection without resizing it |
 | `^` / `$` | Switch to the start / end edge |
 | `esc` | Back to normal mode |
 

@@ -118,6 +118,15 @@ impl Marks {
         }
     }
 
+    /// Moves range `i` by `delta` without resizing it, stopping at its neighbours and `[0, max]`.
+    pub fn shift(&mut self, i: usize, delta: f64, max: f64) {
+        let r = self.ranges[i];
+        let lo = if i == 0 { 0.0 } else { self.ranges[i - 1].end };
+        let hi = self.ranges.get(i + 1).map_or(max, |n| n.start);
+        let delta = delta.clamp(lo - r.start, (hi - r.end).max(lo - r.start));
+        self.ranges[i] = Range { start: r.start + delta, end: r.end + delta };
+    }
+
     pub fn undo(&mut self) -> bool {
         let Some(prev) = self.undo.pop() else { return false };
         self.redo.push(std::mem::replace(&mut self.ranges, prev));
@@ -215,6 +224,20 @@ mod tests {
         assert_eq!(m.ranges(), &[r(0.0, 4.0), r(4.0, 4.5)]);
         m.undo();
         assert_eq!(m.ranges(), &[r(0.0, 4.0), r(6.0, 10.0)]);
+    }
+
+    #[test]
+    fn shift_keeps_length_and_stops_at_neighbours() {
+        let mut m = Marks::default();
+        m.reset(vec![r(0.0, 2.0), r(4.0, 6.0), r(9.0, 10.0)]);
+        m.shift(1, 1.5, 12.0);
+        assert_eq!(m.ranges()[1], r(5.5, 7.5));
+        m.shift(1, 5.0, 12.0);
+        assert_eq!(m.ranges()[1], r(7.0, 9.0));
+        m.shift(1, -10.0, 12.0);
+        assert_eq!(m.ranges()[1], r(2.0, 4.0));
+        m.shift(2, 5.0, 12.0);
+        assert_eq!(m.ranges()[2], r(11.0, 12.0));
     }
 
     #[test]

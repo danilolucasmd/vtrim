@@ -479,15 +479,16 @@ impl App {
         }
     }
 
-    /// Holding h/l slides the playhead (or, in insert mode, the selected edge)
-    /// across a third of the visible timeline per second.
+    /// Holding h/l slides the playhead (in insert mode: the active edge, or with shift the whole
+    /// selection) across a third of the visible timeline per second.
     fn slide(&mut self, ctx: &egui::Context) {
-        let dir = ctx.input(|i| {
-            if i.modifiers.ctrl || i.modifiers.alt {
+        let (dir, shift) = ctx.input(|i| {
+            let dir = if i.modifiers.ctrl || i.modifiers.alt {
                 0.0
             } else {
                 f64::from(i.key_down(Key::L) as u8) - f64::from(i.key_down(Key::H) as u8)
-            }
+            };
+            (dir, i.modifiers.shift)
         });
         let blocked = self.confirm.is_some() || self.export.is_some() || self.duration <= 0.0;
         if dir != 0.0 && !blocked {
@@ -502,7 +503,12 @@ impl App {
             let dt = now.duration_since(last).as_secs_f64().min(0.1);
             self.slide = Some((resume, now));
             let delta = dir * self.view_len() / 3.0 * dt;
-            if let Mode::Insert { index, start } = self.mode {
+            if let Mode::Insert { index, start } = self.mode
+                && shift
+            {
+                self.marks.shift(index, delta, self.duration);
+                self.seek(self.edge_view(index, start));
+            } else if let Mode::Insert { index, start } = self.mode {
                 let r = self.marks.ranges()[index];
                 let edge = if start { r.start } else { r.end };
                 self.marks.set_edge(index, start, edge + delta, self.frame_dur(), self.duration);
