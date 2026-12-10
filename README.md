@@ -22,7 +22,7 @@ It is meant to be launched from a file manager such as yazi, with the highlighte
 
 | Key | Action |
 | --- | --- |
-| `space` | Play / pause |
+| `space` | Play / pause. Playback skips the cut parts and stops after the last selection |
 | `h` / `l` (hold) | Slide the playhead back / forward across a third of the visible timeline per second |
 | `^` / `$` | Jump to the start / end of the video |
 | `w` / `b` | Jump to the start of the next / previous selection |
@@ -37,7 +37,7 @@ It is meant to be launched from a file manager such as yazi, with the highlighte
 
 ### Visual mode
 
-Moving with `h` / `l` extends the new selection; `v`, `enter` or `esc` keeps it. Selections never nest: a new one that overlaps others joins them, and one fully inside another does nothing.
+Moving with `h` / `l` extends the new selection; `v`, `enter` or `esc` keeps it. Playback here does not skip cut parts, so you can watch them while selecting. Selections never nest: a new one that overlaps others joins them, and one fully inside another does nothing.
 
 ### Insert mode
 

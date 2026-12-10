@@ -252,6 +252,53 @@ impl App {
         }
     }
 
+    /// End of the kept run containing `t` (touching selections count as one), if `t` is kept.
+    fn kept_until(&self, t: f64) -> Option<f64> {
+        let ranges = self.marks.ranges();
+        let i = self.marks.index_at(t)?;
+        let mut end = ranges[i].end;
+        for r in &ranges[i + 1..] {
+            if r.start > end + 1e-6 {
+                break;
+            }
+            end = r.end;
+        }
+        Some(end)
+    }
+
+    /// Where playback should continue from `t`: `t` itself if kept, else the next selection.
+    fn playable_from(&self, t: f64) -> Option<f64> {
+        let fd = self.frame_dur();
+        match self.kept_until(t) {
+            Some(end) if t + 1.5 * fd < end => Some(t),
+            _ => self.marks.ranges().iter().map(|r| r.start).find(|&s| s > t + fd / 2.0),
+        }
+    }
+
+    fn play_pause(&mut self) {
+        if self.paused && !self.marks.is_empty() && !matches!(self.mode, Mode::Visual { .. }) {
+            let first = self.marks.ranges()[0].start;
+            let target = self.playable_from(self.pos).unwrap_or(first);
+            if target != self.pos {
+                self.seek(target);
+            }
+        }
+        self.mpv.command(&["cycle", "pause"]);
+    }
+
+    /// While playing, cut parts are skipped; after the last selection playback stops.
+    fn skip_cut_parts(&mut self) {
+        let busy = self.paused || self.seeking || self.slide.is_some() || self.drag.is_some();
+        if busy || self.marks.is_empty() || matches!(self.mode, Mode::Visual { .. }) {
+            return;
+        }
+        match self.playable_from(self.pos) {
+            Some(t) if t == self.pos => {}
+            Some(t) => self.seek(t),
+            None => self.mpv.set_pause(true),
+        }
+    }
+
     fn jump_selection(&mut self, forward: bool) {
         let eps = self.frame_dur() / 2.0;
         let pos = self.pos;
@@ -369,7 +416,7 @@ impl App {
                     let ctrl = modifiers.ctrl || modifiers.command;
                     match (self.mode, key) {
                         (Mode::Normal | Mode::Visual { .. }, Key::Space) if !ctrl => {
-                            self.mpv.command(&["cycle", "pause"]);
+                            self.play_pause();
                         }
                         (Mode::Visual { .. }, Key::Escape | Key::Enter) => self.end_visual(),
                         (Mode::Insert { .. }, Key::Escape) => self.exit_insert(),
@@ -870,6 +917,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll_mpv(&ctx);
+        self.skip_cut_parts();
         self.poll_export();
         self.thumbs.poll(&ctx);
         self.handle_keys(&ctx);
@@ -888,7 +936,7 @@ impl eframe::App for App {
         if self.export.is_none() && self.confirm.is_none() {
             self.timeline_input(ui, timeline);
             if video_resp.clicked() {
-                self.mpv.command(&["cycle", "pause"]);
+                self.play_pause();
             }
         }
         self.follow_playhead();
