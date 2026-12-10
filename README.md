@@ -17,8 +17,7 @@ It is meant to be launched from a file manager such as yazi, with the highlighte
 | Key | Action |
 | --- | --- |
 | `space` | Play / pause |
-| `h` / `l` | Back / forward 10s (scaled by zoom) |
-| `ctrl+h` / `ctrl+l` | Back / forward 1s (scaled by zoom) |
+| `h` / `l` (hold) | Slide the playhead back / forward across a third of the visible timeline per second |
 | `,` / `.` | Previous / next frame |
 | `gg` or `0` | Jump to start |
 | `G` or `$` | Jump to end |
@@ -26,7 +25,7 @@ It is meant to be launched from a file manager such as yazi, with the highlighte
 | `x` / `d` | Delete the mark under the playhead |
 | `u` / `ctrl+r` | Undo / redo |
 | `+` / `-` | Zoom the timeline in / out around the playhead |
-| `s` | Save: overwrite the file (`o`) or save next to it as `name (1).ext` (`n`) |
+| `s` | Save: pick Override or Save as `name (1).ext` with `j` / `k`, confirm with `enter`, cancel with `esc` |
 | `y` | Copy the open video file to the clipboard |
 
 Marks never nest. Selecting over an existing mark extends it, and a selection fully inside one does nothing.

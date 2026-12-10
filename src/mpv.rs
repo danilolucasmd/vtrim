@@ -51,8 +51,7 @@ unsafe extern "C" {
     fn mpv_initialize(ctx: *mut RawHandle) -> c_int;
     fn mpv_terminate_destroy(ctx: *mut RawHandle);
     fn mpv_set_option_string(ctx: *mut RawHandle, name: *const c_char, data: *const c_char) -> c_int;
-    fn mpv_command(ctx: *mut RawHandle, args: *mut *const c_char) -> c_int;
-    fn mpv_set_property(ctx: *mut RawHandle, name: *const c_char, format: c_int, data: *mut c_void) -> c_int;
+    fn mpv_command_async(ctx: *mut RawHandle, reply_userdata: u64, args: *mut *const c_char) -> c_int;
     fn mpv_get_property(ctx: *mut RawHandle, name: *const c_char, format: c_int, data: *mut c_void) -> c_int;
     fn mpv_observe_property(ctx: *mut RawHandle, id: u64, name: *const c_char, format: c_int) -> c_int;
     fn mpv_wait_event(ctx: *mut RawHandle, timeout: f64) -> *mut RawEvent;
@@ -190,18 +189,16 @@ impl Mpv {
         }
     }
 
+    /// Queues a command without waiting, so the UI never blocks while mpv is busy (e.g. mid-seek).
     pub fn command(&self, args: &[&str]) {
         let owned: Vec<CString> = args.iter().map(|a| cstr(a)).collect();
         let mut ptrs: Vec<*const c_char> = owned.iter().map(|c| c.as_ptr()).collect();
         ptrs.push(ptr::null());
-        unsafe { mpv_command(self.handle, ptrs.as_mut_ptr()) };
+        unsafe { mpv_command_async(self.handle, 0, ptrs.as_mut_ptr()) };
     }
 
     pub fn set_pause(&self, paused: bool) {
-        let mut flag: c_int = paused as c_int;
-        unsafe {
-            mpv_set_property(self.handle, cstr("pause").as_ptr(), FORMAT_FLAG, &mut flag as *mut _ as *mut c_void)
-        };
+        self.command(&["set", "pause", if paused { "yes" } else { "no" }]);
     }
 
     pub fn get_double(&self, name: &str) -> Option<f64> {

@@ -63,6 +63,11 @@ enum ExportMsg {
     Done(Result<PathBuf, String>),
 }
 
+struct Confirm {
+    sibling: PathBuf,
+    overwrite: bool,
+}
+
 struct Toast {
     text: String,
     error: bool,
@@ -94,7 +99,9 @@ struct App {
     thumbs: Thumbs,
     thumb_key: (u64, u64),
     pending_g: bool,
-    confirm: Option<PathBuf>,
+    confirm: Option<Confirm>,
+    /// While h/l is held: whether playback resumes on release, and when the playhead last moved.
+    slide: Option<(bool, Instant)>,
     export: Option<(Receiver<ExportMsg>, String)>,
     toast: Option<Toast>,
     drag: Option<Drag>,
@@ -127,6 +134,7 @@ impl App {
             thumb_key: (0, 0),
             pending_g: false,
             confirm: None,
+            slide: None,
             export: None,
             toast: None,
             drag: None,
@@ -149,7 +157,7 @@ impl App {
                 }
                 mpv::Event::PlaybackRestart => self.seeking = false,
                 mpv::Event::Double(name, v) => match name.as_str() {
-                    "time-pos" if !self.seeking => self.pos = v,
+                    "time-pos" if !self.seeking && self.slide.is_none() => self.pos = v,
                     "duration" => self.duration = v,
                     "container-fps" if v > 0.0 => self.fps = v,
                     "video-params/aspect" if v > 0.0 => self.aspect = v,
@@ -167,10 +175,6 @@ impl App {
         self.pos = t;
         self.seeking = true;
         self.mpv.command(&["seek", &format!("{t:.6}"), "absolute+exact"]);
-    }
-
-    fn step(&self, base: f64) -> f64 {
-        (base / self.zoom).max(1.0 / self.fps)
     }
 
     fn view_len(&self) -> f64 {
@@ -212,12 +216,12 @@ impl App {
             self.toast("Nothing marked: press v to select what to keep", true);
             return;
         }
-        self.confirm = Some(export::sibling_path(&self.path));
+        self.confirm = Some(Confirm { sibling: export::sibling_path(&self.path), overwrite: false });
     }
 
-    fn start_export(&mut self, ctx: &egui::Context, overwrite: bool) {
-        let Some(sibling) = self.confirm.take() else { return };
-        let target = if overwrite { self.path.clone() } else { sibling };
+    fn start_export(&mut self, ctx: &egui::Context) {
+        let Some(confirm) = self.confirm.take() else { return };
+        let target = if confirm.overwrite { self.path.clone() } else { confirm.sibling };
         let input = self.path.clone();
         let ranges = self.marks.ranges().to_vec();
         let (tx, rx) = channel();
@@ -291,11 +295,13 @@ impl App {
             if self.export.is_some() {
                 continue;
             }
-            if self.confirm.is_some() {
+            if let Some(confirm) = &mut self.confirm {
                 match ev {
-                    Event::Key { key: Key::O, pressed: true, .. } => self.start_export(ctx, true),
-                    Event::Key { key: Key::N | Key::Enter, pressed: true, .. } => self.start_export(ctx, false),
-                    Event::Key { key: Key::Escape | Key::Q, pressed: true, .. } => self.confirm = None,
+                    Event::Key { key: Key::K | Key::ArrowUp, pressed: true, .. } => confirm.overwrite = true,
+                    Event::Key { key: Key::J | Key::ArrowDown, pressed: true, .. } => confirm.overwrite = false,
+                    Event::Key { key: Key::Tab, pressed: true, .. } => confirm.overwrite = !confirm.overwrite,
+                    Event::Key { key: Key::Enter, pressed: true, .. } => self.start_export(ctx),
+                    Event::Key { key: Key::Escape, pressed: true, .. } => self.confirm = None,
                     _ => {}
                 }
                 continue;
@@ -306,13 +312,9 @@ impl App {
                     match key {
                         Key::Space => self.mpv.command(&["cycle", "pause"]),
                         Key::Escape | Key::Enter => self.end_visual(),
-                        Key::H if ctrl => self.seek(self.pos - self.step(1.0)),
-                        Key::L if ctrl => self.seek(self.pos + self.step(1.0)),
                         Key::R if ctrl => {
                             self.marks.redo();
                         }
-                        Key::ArrowLeft => self.seek(self.pos - self.step(if ctrl { 1.0 } else { 10.0 })),
-                        Key::ArrowRight => self.seek(self.pos + self.step(if ctrl { 1.0 } else { 10.0 })),
                         _ => {}
                     }
                     if key != Key::G {
@@ -335,8 +337,6 @@ impl App {
     fn handle_char(&mut self, c: char) {
         let was_g = std::mem::take(&mut self.pending_g);
         match c {
-            'h' => self.seek(self.pos - self.step(10.0)),
-            'l' => self.seek(self.pos + self.step(10.0)),
             ',' => self.mpv.command(&["frame-back-step"]),
             '.' => self.mpv.command(&["frame-step"]),
             'v' => match self.visual {
@@ -416,9 +416,49 @@ impl App {
         }
     }
 
+    /// Holding h/l (or the arrows) slides the playhead across a third of the visible timeline per second.
+    fn slide(&mut self, ctx: &egui::Context) {
+        let dir = ctx.input(|i| {
+            let held = |keys: [Key; 2]| keys.iter().any(|k| i.key_down(*k));
+            let dir = if i.modifiers.ctrl || i.modifiers.alt {
+                0.0
+            } else {
+                f64::from(held([Key::L, Key::ArrowRight]) as u8) - f64::from(held([Key::H, Key::ArrowLeft]) as u8)
+            };
+            dir
+        });
+        let blocked = self.confirm.is_some() || self.export.is_some() || self.duration <= 0.0;
+        if dir != 0.0 && !blocked {
+            let now = Instant::now();
+            let (resume, last) = match self.slide {
+                Some(state) => state,
+                None => {
+                    self.mpv.set_pause(true);
+                    (!self.paused, now - Duration::from_millis(16))
+                }
+            };
+            let dt = now.duration_since(last).as_secs_f64().min(0.1);
+            self.slide = Some((resume, now));
+            self.seek(self.pos + dir * self.view_len() / 3.0 * dt);
+            ctx.request_repaint();
+        } else if let Some((resume, _)) = self.slide.take() {
+            self.seek(self.pos);
+            if resume {
+                self.mpv.set_pause(false);
+            }
+        }
+    }
+
     fn follow_playhead(&mut self) {
-        if self.pos != self.followed_pos && self.drag.is_none() {
-            let len = self.view_len();
+        let len = self.view_len();
+        if self.slide.is_some() {
+            let max_start = (self.duration - len).max(0.0);
+            if self.pos > self.view_start + 0.9 * len {
+                self.view_start = (self.pos - 0.9 * len).clamp(0.0, max_start);
+            } else if self.pos < self.view_start + 0.1 * len {
+                self.view_start = (self.pos - 0.1 * len).clamp(0.0, max_start);
+            }
+        } else if self.pos != self.followed_pos && self.drag.is_none() {
             if self.pos < self.view_start || self.pos > self.view_start + len {
                 self.center_view();
             }
@@ -676,45 +716,51 @@ impl App {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
             return;
         }
-        let Some(sibling) = self.confirm.clone() else { return };
+        let Some(confirm) = &self.confirm else { return };
         painter.rect_filled(screen, 0, Color32::from_black_alpha(140));
         let n = self.marks.ranges().len();
         let name = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let options = [
-            ("o", format!("Overwrite {}", name(&self.path)), Some(true)),
-            ("n", format!("Save as {}", name(&sibling)), Some(false)),
-            ("esc", "Cancel".to_string(), None),
+            (true, format!("Override {}", name(&self.path))),
+            (false, format!("Save as {}", name(&confirm.sibling))),
         ];
-        let row_h = 34.0;
+        let selected = confirm.overwrite;
+        let row_h = 36.0;
         let width = 440.0f32.min(screen.width() - 2.0 * PAD);
-        let r = Rect::from_center_size(screen.center(), vec2(width, 64.0 + row_h * options.len() as f32 + 12.0));
+        let r = Rect::from_center_size(screen.center(), vec2(width, 64.0 + row_h * options.len() as f32 + 8.0));
         painter.rect_filled(r, CornerRadius::same(RADIUS), PANEL);
         painter.text(
-            r.left_top() + vec2(20.0, 22.0),
+            r.left_top() + vec2(20.0, 24.0),
             Align2::LEFT_CENTER,
             format!("Save {n} {} · {}", if n == 1 { "clip" } else { "clips" }, fmt_time(self.marks.total())),
             FontId::proportional(18.0),
             Color32::WHITE,
         );
-        let mut choice = None;
-        for (i, (key, label, action)) in options.into_iter().enumerate() {
-            let row = Rect::from_min_size(r.left_top() + vec2(10.0, 50.0 + i as f32 * row_h), vec2(width - 20.0, row_h - 4.0));
+        let mut hovered = None;
+        let mut clicked = None;
+        for (i, (overwrite, label)) in options.into_iter().enumerate() {
+            let row = Rect::from_min_size(r.left_top() + vec2(10.0, 52.0 + i as f32 * row_h), vec2(width - 20.0, row_h - 4.0));
             let resp = ui.interact(row, ui.scope_id().with(("save-option", i)), Sense::click());
-            if resp.hovered() {
-                painter.rect_filled(row, CornerRadius::same(6), Color32::from_white_alpha(14));
+            if resp.hovered() && ui.ctx().input(|i| i.pointer.delta() != Vec2::ZERO) {
+                hovered = Some(overwrite);
             }
-            let key_rect = Rect::from_center_size(pos2(row.left() + 28.0, row.center().y), vec2(36.0, 22.0));
-            painter.rect_stroke(key_rect, CornerRadius::same(5), Stroke::new(1.0, Color32::from_gray(110)), StrokeKind::Inside);
-            painter.text(key_rect.center(), Align2::CENTER_CENTER, key, FontId::monospace(13.0), ACCENT);
-            painter.text(pos2(row.left() + 58.0, row.center().y), Align2::LEFT_CENTER, label, FontId::proportional(15.0), Color32::from_gray(230));
             if resp.clicked() {
-                choice = Some(action);
+                clicked = Some(overwrite);
             }
+            let active = overwrite == selected;
+            if active {
+                painter.rect_filled(row, CornerRadius::same(6), Color32::from_white_alpha(18));
+                let bar = Rect::from_min_size(row.left_top() + vec2(0.0, 6.0), vec2(3.0, row.height() - 12.0));
+                painter.rect_filled(bar, CornerRadius::same(2), ACCENT);
+            }
+            let color = if active { Color32::WHITE } else { Color32::from_gray(150) };
+            painter.text(pos2(row.left() + 16.0, row.center().y), Align2::LEFT_CENTER, label, FontId::proportional(15.0), color);
         }
-        match choice {
-            Some(Some(overwrite)) => self.start_export(ui.ctx(), overwrite),
-            Some(None) => self.confirm = None,
-            None => {}
+        if let (Some(overwrite), Some(confirm)) = (clicked.or(hovered), &mut self.confirm) {
+            confirm.overwrite = overwrite;
+        }
+        if clicked.is_some() {
+            self.start_export(ui.ctx());
         }
     }
 
@@ -745,6 +791,7 @@ impl eframe::App for App {
         self.poll_export();
         self.thumbs.poll(&ctx);
         self.handle_keys(&ctx);
+        self.slide(&ctx);
 
         let screen = ctx.content_rect();
         let ppp = ctx.pixels_per_point();
