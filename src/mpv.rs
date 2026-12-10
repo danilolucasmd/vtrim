@@ -136,7 +136,7 @@ impl Mpv {
             let mut mpv = Mpv { handle, render: ptr::null_mut(), wakeup };
             for (k, v) in [
                 ("vo", "libmpv"),
-                ("hwdec", "auto-safe"),
+                ("hwdec", crate::config::get().playback.hwdec.as_str()),
                 ("keep-open", "yes"),
                 ("idle", "yes"),
                 ("pause", "yes"),

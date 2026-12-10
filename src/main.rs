@@ -1,3 +1,4 @@
+mod config;
 mod export;
 mod marks;
 mod mpv;
@@ -17,11 +18,43 @@ use marks::{Marks, Range};
 use mpv::Mpv;
 use thumbs::Thumbs;
 
-const PAD: f32 = 16.0;
-const STRIP_H: f32 = 64.0;
-const RADIUS: u8 = 10;
-const ZOOM_STEP: f64 = 1.5;
-const ACCENT: Color32 = Color32::from_rgb(250, 200, 40);
+fn pad() -> f32 {
+    config::get().timeline.padding
+}
+
+fn strip_h() -> f32 {
+    config::get().timeline.height
+}
+
+fn radius() -> u8 {
+    config::get().timeline.corner_radius
+}
+
+fn accent() -> Color32 {
+    config::get().timeline.accent
+}
+
+fn zoom_step() -> f64 {
+    config::get().timeline.zoom_step
+}
+
+/// A key press as the keymap sees it: typed text, or a named key with its modifiers.
+#[derive(Clone, Copy)]
+enum Press {
+    Char(char),
+    Key(Key, egui::Modifiers),
+}
+
+fn lookup<A: Copy>(bindings: &[(config::KeySpec, A)], press: Press) -> Option<A> {
+    bindings.iter().find_map(|(spec, action)| {
+        let hit = match (press, spec) {
+            (Press::Char(c), config::KeySpec::Char(k)) => c == *k,
+            (Press::Key(key, mods), spec) => spec.matches_key(key, mods),
+            _ => false,
+        };
+        hit.then_some(*action)
+    })
+}
 const PANEL: Color32 = Color32::from_rgba_premultiplied(18, 18, 20, 235);
 
 fn main() -> eframe::Result {
@@ -35,6 +68,10 @@ fn main() -> eframe::Result {
         std::process::exit(1);
     }
     let path = path.canonicalize().unwrap_or(path);
+    let config_errors = config::load();
+    for e in &config_errors {
+        eprintln!("vtrim: config: {e}");
+    }
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -45,7 +82,7 @@ fn main() -> eframe::Result {
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
-    eframe::run_native("vtrim", options, Box::new(move |cc| Ok(Box::new(App::new(cc, path)?))))
+    eframe::run_native("vtrim", options, Box::new(move |cc| Ok(Box::new(App::new(cc, path, config_errors)?))))
 }
 
 fn title(path: &Path) -> String {
@@ -117,7 +154,7 @@ struct App {
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>, path: PathBuf) -> Result<Self, String> {
+    fn new(cc: &eframe::CreationContext<'_>, path: PathBuf, config_errors: Vec<String>) -> Result<Self, String> {
         let get_proc = cc.get_proc_address.clone().ok_or("no OpenGL context")?;
         let ctx = cc.egui_ctx.clone();
         let mpv = Mpv::new(&*get_proc, move || ctx.request_repaint())?;
@@ -144,7 +181,11 @@ impl App {
             confirm: None,
             slide: None,
             export: None,
-            toast: None,
+            toast: config_errors.first().map(|e| Toast {
+                text: format!("Config error, using defaults: {e}"),
+                error: true,
+                at: Instant::now(),
+            }),
             drag: None,
             drag_preview: None,
         })
@@ -276,7 +317,8 @@ impl App {
     }
 
     fn play_pause(&mut self) {
-        if self.paused && !self.marks.is_empty() && !matches!(self.mode, Mode::Visual { .. }) {
+        let skip = config::get().playback.skip_cut_parts;
+        if skip && self.paused && !self.marks.is_empty() && !matches!(self.mode, Mode::Visual { .. }) {
             let first = self.marks.ranges()[0].start;
             let target = self.playable_from(self.pos).unwrap_or(first);
             if target != self.pos {
@@ -288,6 +330,9 @@ impl App {
 
     /// While playing, cut parts are skipped; after the last selection playback stops.
     fn skip_cut_parts(&mut self) {
+        if !config::get().playback.skip_cut_parts {
+            return;
+        }
         let busy = self.paused || self.seeking || self.slide.is_some() || self.drag.is_some();
         if busy || self.marks.is_empty() || matches!(self.mode, Mode::Visual { .. }) {
             return;
@@ -322,7 +367,7 @@ impl App {
             }
             _ => {}
         }
-        self.confirm = Some(Confirm { sibling: export::sibling_path(&self.path), overwrite: true });
+        self.confirm = Some(Confirm { sibling: export::sibling_path(&self.path), overwrite: config::get().save.default == config::SaveChoice::Override });
     }
 
     fn start_export(&mut self, ctx: &egui::Context) {
@@ -401,39 +446,16 @@ impl App {
             if self.export.is_some() {
                 continue;
             }
-            if let Some(confirm) = &mut self.confirm {
-                match ev {
-                    Event::Key { key: Key::K, pressed: true, .. } => confirm.overwrite = true,
-                    Event::Key { key: Key::J, pressed: true, .. } => confirm.overwrite = false,
-                    Event::Key { key: Key::Enter, pressed: true, .. } => self.start_export(ctx),
-                    Event::Key { key: Key::Escape, pressed: true, .. } => self.confirm = None,
-                    _ => {}
-                }
-                continue;
-            }
             match ev {
                 Event::Key { key, pressed: true, repeat: false, modifiers, .. } => {
-                    let ctrl = modifiers.ctrl || modifiers.command;
-                    match (self.mode, key) {
-                        (Mode::Normal | Mode::Visual { .. }, Key::Space) if !ctrl => {
-                            self.play_pause();
-                        }
-                        (Mode::Visual { .. }, Key::Escape | Key::Enter) => self.end_visual(),
-                        (Mode::Insert { .. }, Key::Escape) => self.exit_insert(),
-                        (Mode::Normal, Key::R) if ctrl => {
-                            if !self.marks.redo() {
-                                self.toast("Already at newest change", true);
-                            }
-                        }
-                        _ => {}
-                    }
+                    self.on_press(ctx, Press::Key(key, modifiers));
                 }
                 Event::Text(text) => {
-                    if ctx.input(|i| i.modifiers.ctrl) {
+                    if ctx.input(|i| i.modifiers.ctrl || i.modifiers.alt) {
                         continue;
                     }
                     for c in text.chars() {
-                        self.handle_char(c);
+                        self.on_press(ctx, Press::Char(c));
                     }
                 }
                 _ => {}
@@ -441,37 +463,68 @@ impl App {
         }
     }
 
-    fn handle_char(&mut self, c: char) {
-        match (self.mode, c) {
-            (_, '+') => self.set_zoom(self.zoom * ZOOM_STEP),
-            (_, '-') => self.set_zoom(self.zoom / ZOOM_STEP),
-            (Mode::Visual { .. }, 'v') => self.end_visual(),
-            (Mode::Insert { index, .. }, '$') => self.edit_edge(index, false),
-            (Mode::Insert { index, .. }, '^') => self.edit_edge(index, true),
-            (Mode::Normal, 'v') => self.mode = Mode::Visual { anchor: self.pos },
-            (Mode::Normal, 'i') => self.enter_insert(),
-            (Mode::Normal, 'c') => {
-                if !self.marks.split(self.pos, self.frame_dur()) {
-                    self.toast("Move the playhead inside a selection to split it", true);
-                }
+    fn on_press(&mut self, ctx: &egui::Context, press: Press) {
+        use config::{Insert, Normal, Prompt, Visual};
+        let keys = config::bindings();
+        if let Some(confirm) = &mut self.confirm {
+            match lookup(&keys.prompt, press) {
+                Some(Prompt::Up) => confirm.overwrite = true,
+                Some(Prompt::Down) => confirm.overwrite = false,
+                Some(Prompt::Confirm) => self.start_export(ctx),
+                Some(Prompt::Cancel) => self.confirm = None,
+                None => {}
             }
-            (Mode::Normal, 'w') => self.jump_selection(true),
-            (Mode::Normal, 'b') => self.jump_selection(false),
-            (Mode::Normal, '^') => self.seek(0.0),
-            (Mode::Normal, '$') => self.seek(self.duration),
-            (Mode::Normal, 'x') => {
-                if !self.marks.remove_at(self.pos) {
-                    self.toast("No selection under the playhead", true);
-                }
-            }
-            (Mode::Normal, 'u') => {
-                if !self.marks.undo() {
-                    self.toast("Already at oldest change", true);
-                }
-            }
-            (Mode::Normal, 's') => self.ask_save(),
-            (Mode::Normal, 'y') => self.copy_to_clipboard(),
+            return;
+        }
+        match lookup(&keys.normal, press) {
+            Some(Normal::ZoomIn) => return self.set_zoom(self.zoom * zoom_step()),
+            Some(Normal::ZoomOut) => return self.set_zoom(self.zoom / zoom_step()),
             _ => {}
+        }
+        match self.mode {
+            Mode::Visual { .. } => match lookup(&keys.visual, press) {
+                Some(Visual::PlayPause) => self.play_pause(),
+                Some(Visual::Keep) => self.end_visual(),
+                None => {}
+            },
+            Mode::Insert { index, .. } => match lookup(&keys.insert, press) {
+                Some(Insert::StartEdge) => self.edit_edge(index, true),
+                Some(Insert::EndEdge) => self.edit_edge(index, false),
+                Some(Insert::Exit) => self.exit_insert(),
+                None => {}
+            },
+            Mode::Normal => match lookup(&keys.normal, press) {
+                Some(Normal::PlayPause) => self.play_pause(),
+                Some(Normal::Visual) => self.mode = Mode::Visual { anchor: self.pos },
+                Some(Normal::Insert) => self.enter_insert(),
+                Some(Normal::Split) => {
+                    if !self.marks.split(self.pos, self.frame_dur()) {
+                        self.toast("Move the playhead inside a selection to split it", true);
+                    }
+                }
+                Some(Normal::NextSelection) => self.jump_selection(true),
+                Some(Normal::PrevSelection) => self.jump_selection(false),
+                Some(Normal::VideoStart) => self.seek(0.0),
+                Some(Normal::VideoEnd) => self.seek(self.duration),
+                Some(Normal::Delete) => {
+                    if !self.marks.remove_at(self.pos) {
+                        self.toast("No selection under the playhead", true);
+                    }
+                }
+                Some(Normal::Undo) => {
+                    if !self.marks.undo() {
+                        self.toast("Already at oldest change", true);
+                    }
+                }
+                Some(Normal::Redo) => {
+                    if !self.marks.redo() {
+                        self.toast("Already at newest change", true);
+                    }
+                }
+                Some(Normal::Save) => self.ask_save(),
+                Some(Normal::Copy) => self.copy_to_clipboard(),
+                Some(Normal::SlideLeft | Normal::SlideRight | Normal::ZoomIn | Normal::ZoomOut) | None => {}
+            },
         }
     }
 
@@ -533,7 +586,9 @@ impl App {
             let dir = if i.modifiers.ctrl || i.modifiers.alt {
                 0.0
             } else {
-                f64::from(i.key_down(Key::L) as u8) - f64::from(i.key_down(Key::H) as u8)
+                let keys = config::bindings();
+                let held = |ks: &[Key]| f64::from(ks.iter().any(|k| i.key_down(*k)) as u8);
+                held(&keys.slide_right) - held(&keys.slide_left)
             };
             (dir, i.modifiers.shift)
         });
@@ -549,7 +604,7 @@ impl App {
             };
             let dt = now.duration_since(last).as_secs_f64().min(0.1);
             self.slide = Some((resume, now));
-            let delta = dir * self.view_len() / 3.0 * dt;
+            let delta = dir * self.view_len() / config::get().playback.slide_seconds.max(0.1) * dt;
             if let Mode::Insert { index, start } = self.mode
                 && shift
             {
@@ -667,7 +722,7 @@ impl App {
                 let d = if scroll.x != 0.0 { scroll.x } else { scroll.y };
                 self.pan(-(d / rect.width()) as f64 * self.view_len());
             } else if scroll.y != 0.0 {
-                self.set_zoom(self.zoom * ZOOM_STEP.powf((scroll.y / 50.0).clamp(-1.0, 1.0) as f64));
+                self.set_zoom(self.zoom * zoom_step().powf((scroll.y / 50.0).clamp(-1.0, 1.0) as f64));
             }
         }
     }
@@ -686,7 +741,7 @@ impl App {
     }
 
     fn paint_timeline(&mut self, painter: &egui::Painter, rect: Rect, ppp: f32) {
-        let radius = CornerRadius::same(RADIUS);
+        let radius = CornerRadius::same(radius());
         painter.rect_filled(rect, radius, Color32::from_gray(28));
         if self.duration <= 0.0 {
             return;
@@ -727,7 +782,7 @@ impl App {
                     r.left() + inset(r.left(), rect.left())..=r.right() - inset(r.right(), rect.right()),
                     rect.y_range(),
                 );
-                painter.rect_stroke(r, edge_radius(r, rect), Stroke::new(2.5, ACCENT), StrokeKind::Inside);
+                painter.rect_stroke(r, edge_radius(r, rect), Stroke::new(2.5, accent()), StrokeKind::Inside);
             }
         }
         if let Some(s) = selection {
@@ -736,7 +791,7 @@ impl App {
                 rect.y_range(),
             );
             if r.width() > 0.0 {
-                painter.rect_filled(r, edge_radius(r, rect), ACCENT.gamma_multiply(0.25));
+                painter.rect_filled(r, edge_radius(r, rect), accent().gamma_multiply(0.25));
             }
         }
 
@@ -754,12 +809,12 @@ impl App {
             let x = self.x_at(rect, if start { r.start } else { r.end });
             let bar = Rect::from_x_y_ranges(x - 2.5..=x + 2.5, rect.top() - 8.0..=rect.bottom() + 8.0);
             painter.rect_filled(bar.expand(1.5), CornerRadius::same(3), Color32::from_black_alpha(160));
-            painter.rect_filled(bar, CornerRadius::same(2), ACCENT);
+            painter.rect_filled(bar, CornerRadius::same(2), accent());
         }
     }
 
     fn paint_thumbs(&mut self, painter: &egui::Painter, rect: Rect, ppp: f32) {
-        let h = (STRIP_H * ppp).round() as usize;
+        let h = (strip_h() * ppp).round() as usize;
         let w = ((h as f64 * self.aspect).round() as usize).max(2) & !1;
         let key = (self.aspect.to_bits(), (h as u64) << 32 | self.duration.to_bits() >> 32);
         if self.thumb_key != key {
@@ -815,9 +870,9 @@ impl App {
         }
         shadow_text(painter, pos2(rect.right(), y), Align2::RIGHT_BOTTOM, &right, mono.clone(), Color32::WHITE);
         let left = if let Mode::Visual { .. } = self.mode {
-            Some(("-- VISUAL --".to_string(), ACCENT))
+            Some(("-- VISUAL --".to_string(), accent()))
         } else if let Mode::Insert { .. } = self.mode {
-            Some(("-- INSERT --".to_string(), ACCENT))
+            Some(("-- INSERT --".to_string(), accent()))
         } else if !self.marks.is_empty() {
             let n = self.marks.ranges().len();
             Some((
@@ -837,7 +892,7 @@ impl App {
         if let Some((_, status)) = &self.export {
             painter.rect_filled(screen, 0, Color32::from_black_alpha(140));
             let r = Rect::from_center_size(screen.center(), vec2(320.0, 90.0));
-            painter.rect_filled(r, CornerRadius::same(RADIUS), PANEL);
+            painter.rect_filled(r, CornerRadius::same(radius()), PANEL);
             let t = ui.ctx().input(|i| i.time);
             let dots = ".".repeat((t * 3.0) as usize % 4);
             painter.text(r.center() - vec2(0.0, 12.0), Align2::CENTER_CENTER, format!("Saving{dots}"), FontId::proportional(18.0), Color32::WHITE);
@@ -855,9 +910,9 @@ impl App {
         ];
         let selected = confirm.overwrite;
         let row_h = 36.0;
-        let width = 440.0f32.min(screen.width() - 2.0 * PAD);
+        let width = 440.0f32.min(screen.width() - 2.0 * pad());
         let r = Rect::from_center_size(screen.center(), vec2(width, 64.0 + row_h * options.len() as f32 + 8.0));
-        painter.rect_filled(r, CornerRadius::same(RADIUS), PANEL);
+        painter.rect_filled(r, CornerRadius::same(radius()), PANEL);
         painter.text(
             r.left_top() + vec2(20.0, 24.0),
             Align2::LEFT_CENTER,
@@ -880,7 +935,7 @@ impl App {
             if active {
                 painter.rect_filled(row, CornerRadius::same(6), Color32::from_white_alpha(18));
                 let bar = Rect::from_min_size(row.left_top() + vec2(0.0, 6.0), vec2(3.0, row.height() - 12.0));
-                painter.rect_filled(bar, CornerRadius::same(2), ACCENT);
+                painter.rect_filled(bar, CornerRadius::same(2), accent());
             }
             let color = if active { Color32::WHITE } else { Color32::from_gray(150) };
             painter.text(pos2(row.left() + 16.0, row.center().y), Align2::LEFT_CENTER, label, FontId::proportional(15.0), color);
@@ -896,16 +951,18 @@ impl App {
     fn paint_toast(&mut self, ui: &egui::Ui, timeline: Rect) {
         let Some(toast) = &self.toast else { return };
         let age = toast.at.elapsed().as_secs_f32();
-        if age > 3.0 {
+        let lifetime = if toast.error && toast.text.len() > 60 { 8.0 } else { 3.0 };
+        if age > lifetime {
             self.toast = None;
             return;
         }
-        let alpha = (3.0 - age).clamp(0.0, 0.4) / 0.4;
+        let alpha = (lifetime - age).clamp(0.0, 0.4) / 0.4;
         let painter = ui.painter();
         let font = FontId::proportional(15.0);
-        let galley = painter.layout_no_wrap(toast.text.clone(), font, Color32::WHITE);
+        let wrap = (timeline.width() - 28.0).min(720.0);
+        let galley = painter.layout(toast.text.clone(), font, Color32::WHITE, wrap);
         let size = galley.size() + vec2(28.0, 16.0);
-        let r = Rect::from_center_size(pos2(timeline.center().x, timeline.top() - 56.0), size);
+        let r = Rect::from_center_size(pos2(timeline.center().x, timeline.top() - 40.0 - size.y / 2.0), size);
         let bg = if toast.error { Color32::from_rgb(120, 30, 30) } else { Color32::from_gray(30) };
         painter.rect_filled(r, CornerRadius::same(8), bg.gamma_multiply(0.92 * alpha));
         painter.galley(r.min + vec2(14.0, 8.0), galley, Color32::WHITE.gamma_multiply(alpha));
@@ -929,8 +986,8 @@ impl eframe::App for App {
         self.render_video(frame, size);
 
         let timeline = Rect::from_min_max(
-            pos2(screen.left() + PAD, screen.bottom() - PAD - STRIP_H),
-            pos2(screen.right() - PAD, screen.bottom() - PAD),
+            pos2(screen.left() + pad(), screen.bottom() - pad() - strip_h()),
+            pos2(screen.right() - pad(), screen.bottom() - pad()),
         );
         let video_resp = ui.interact(screen, ui.scope_id().with("video"), Sense::click());
         if self.export.is_none() && self.confirm.is_none() {
@@ -967,8 +1024,8 @@ impl eframe::App for App {
 }
 
 fn edge_radius(r: Rect, outer: Rect) -> CornerRadius {
-    let left = if r.left() <= outer.left() + 0.5 { RADIUS } else { 0 };
-    let right = if r.right() >= outer.right() - 0.5 { RADIUS } else { 0 };
+    let left = if r.left() <= outer.left() + 0.5 { radius() } else { 0 };
+    let right = if r.right() >= outer.right() - 0.5 { radius() } else { 0 };
     CornerRadius { nw: left, sw: left, ne: right, se: right }
 }
 

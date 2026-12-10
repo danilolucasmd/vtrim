@@ -1,0 +1,67 @@
+# vtrim configuration: copy to ~/.config/vtrim/config.toml (or $XDG_CONFIG_HOME/vtrim/config.toml).
+# Every setting is optional; anything left out keeps the default shown here.
+
+[playback]
+# Seconds it takes to slide across the visible timeline while h/l is held.
+slide_seconds = 3.0
+# Jump over the cut parts while playing (visual mode always plays through them).
+skip_cut_parts = true
+# mpv's hardware decoding mode (https://mpv.io/manual/stable/#options-hwdec).
+hwdec = "auto-safe"
+
+[timeline]
+height = 64.0
+padding = 16.0
+corner_radius = 10
+# How much each zoom in or out multiplies the zoom by.
+zoom_step = 1.5
+accent = "#fac828"
+
+[save]
+# Which option the save prompt starts on: "override" or "save_as".
+default = "override"
+# Quality of the few frames re-encoded at each cut (lower is better and bigger).
+h264_crf = 16
+hevc_crf = 18
+preset = "medium"
+
+# Keys are either a printable character ("x", "$", "+") or a named key with optional
+# modifiers ("space", "esc", "enter", "tab", "left", "ctrl+r", "shift+tab").
+# Each action takes one key or a list of keys.
+
+[keys.normal]
+play_pause = ["space"]
+# Held: slides the playhead. In insert mode they move the active edge, and with shift
+# held the whole selection. They work in every mode.
+slide_left = ["h"]
+slide_right = ["l"]
+visual = ["v"]
+insert = ["i"]
+split = ["c"]
+next_selection = ["w"]
+prev_selection = ["b"]
+video_start = ["^"]
+video_end = ["$"]
+delete = ["x"]
+undo = ["u"]
+redo = ["ctrl+r"]
+# The zoom keys work in every mode.
+zoom_in = ["+"]
+zoom_out = ["-"]
+save = ["s"]
+copy = ["y"]
+
+[keys.visual]
+play_pause = ["space"]
+keep = ["v", "enter", "esc"]
+
+[keys.insert]
+start_edge = ["^"]
+end_edge = ["$"]
+exit = ["esc"]
+
+[keys.prompt]
+up = ["k"]
+down = ["j"]
+confirm = ["enter"]
+cancel = ["esc"]

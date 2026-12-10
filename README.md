@@ -57,6 +57,12 @@ Edges stop at neighbouring selections instead of merging into them.
 - Scroll over the timeline to zoom; shift+scroll to pan.
 - Click the video to play or pause.
 
+## Configuration
+
+vtrim reads `~/.config/vtrim/config.toml` (or `$XDG_CONFIG_HOME/vtrim/config.toml`) if it exists. Every setting is optional, so the file only needs what you want to change. It covers the slide speed, skipping cut parts during playback, hardware decoding, the timeline's size and accent color, the zoom step, which save option is preselected, the re-encode quality at cuts, and every keybinding, per mode.
+
+[`config.example.toml`](config.example.toml) lists every setting with its default. A mistake in the file (an unknown setting, a bad color or key name) is shown when vtrim opens, and the defaults are used instead.
+
 ## Requirements
 
 - libmpv

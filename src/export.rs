@@ -244,11 +244,13 @@ fn reencode_all(input: &Path, video: &Stream, frames: &Frames, segments: &[(usiz
 }
 
 fn encoder_args(cmd: &mut Command, video: &Stream) {
+    let save = &crate::config::get().save;
+    let (h264_crf, hevc_crf) = (save.h264_crf.to_string(), save.hevc_crf.to_string());
     match video.codec_name.as_str() {
-        "hevc" => cmd.args(["-c:v", "libx265", "-crf", "18", "-preset", "medium", "-x265-params", "log-level=error"]),
+        "hevc" => cmd.args(["-c:v", "libx265", "-crf", &hevc_crf, "-preset", &save.preset, "-x265-params", "log-level=error"]),
         "vp9" => cmd.args(["-c:v", "libvpx-vp9", "-crf", "24", "-b:v", "0", "-row-mt", "1"]),
         "av1" => cmd.args(["-c:v", "libsvtav1", "-crf", "28", "-preset", "8"]),
-        _ => cmd.args(["-c:v", "libx264", "-crf", "16", "-preset", "medium"]),
+        _ => cmd.args(["-c:v", "libx264", "-crf", &h264_crf, "-preset", &save.preset]),
     };
     if let Some(p) = &video.pix_fmt {
         cmd.args(["-pix_fmt", p]);
