@@ -1,5 +1,7 @@
 # vtrim
 
+![vtrim demo](docs/demo.gif)
+
 A keyboard-first video trimmer for Linux with vim bindings. The whole app is one window: the video fills it and a timeline with frame thumbnails floats at the bottom.
 
 The video opens with one selection covering all of it. Selections are what you keep: shrink, split, add or delete them, press `s`, and vtrim writes a new file with only the selected parts joined together. Cuts are frame-accurate and fast: whole keyframe groups are copied untouched and only the partial groups at each cut edge are re-encoded.
