@@ -96,11 +96,19 @@ pub fn export(input: &Path, output: &Path, ranges: &[Range], progress: &dyn Fn(S
     let duration: f64 = probe.format.duration.as_deref().and_then(|s| s.parse().ok()).unwrap_or(0.0);
     let frames = frames(input, video.index, start_time, duration)?;
 
-    let segments: Vec<(usize, usize)> = ranges
+    let mut segments: Vec<(usize, usize)> = ranges
         .iter()
         .map(|r| (frames.index_at(r.start), frames.index_at(r.end)))
         .filter(|(a, b)| b > a)
         .collect();
+    // Touching selections (e.g. after a split) play as one, so cut them as one.
+    segments.dedup_by(|next, prev| {
+        let touching = next.0 <= prev.1;
+        if touching {
+            prev.1 = prev.1.max(next.1);
+        }
+        touching
+    });
     if segments.is_empty() {
         return Err("selection contains no frames".into());
     }

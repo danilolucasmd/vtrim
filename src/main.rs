@@ -52,6 +52,13 @@ fn title(path: &Path) -> String {
     format!("vtrim · {}", path.file_name().unwrap_or_default().to_string_lossy())
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Normal,
+    Visual { anchor: f64 },
+    Insert { index: usize, start: bool },
+}
+
 enum Drag {
     Scrub,
     Edge { index: usize, start_side: bool },
@@ -92,13 +99,14 @@ struct App {
     aspect: f64,
     seeking: bool,
     marks: Marks,
-    visual: Option<f64>,
+    mode: Mode,
+    /// Set on load until the duration is known and the whole video becomes the first selection.
+    fresh: bool,
     zoom: f64,
     view_start: f64,
     followed_pos: f64,
     thumbs: Thumbs,
     thumb_key: (u64, u64),
-    pending_g: bool,
     confirm: Option<Confirm>,
     /// While h/l is held: whether playback resumes on release, and when the playhead last moved.
     slide: Option<(bool, Instant)>,
@@ -126,13 +134,13 @@ impl App {
             aspect: 16.0 / 9.0,
             seeking: false,
             marks: Marks::default(),
-            visual: None,
+            mode: Mode::Normal,
+            fresh: true,
             zoom: 1.0,
             view_start: 0.0,
             followed_pos: 0.0,
             thumbs: Thumbs::new(&cc.egui_ctx),
             thumb_key: (0, 0),
-            pending_g: false,
             confirm: None,
             slide: None,
             export: None,
@@ -148,8 +156,9 @@ impl App {
                 mpv::Event::FileLoaded => {
                     self.duration = self.mpv.get_double("duration").unwrap_or(0.0);
                     self.pos = 0.0;
-                    self.marks.clear();
-                    self.visual = None;
+                    self.marks.reset(Vec::new());
+                    self.mode = Mode::Normal;
+                    self.fresh = true;
                     self.zoom = 1.0;
                     self.view_start = 0.0;
                     self.thumb_key = (0, 0);
@@ -167,6 +176,10 @@ impl App {
                 mpv::Event::Shutdown => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                 _ => {}
             }
+        }
+        if self.fresh && self.duration > 0.0 {
+            self.fresh = false;
+            self.marks.reset(vec![Range::new(0.0, self.duration)]);
         }
     }
 
@@ -200,9 +213,52 @@ impl App {
         self.view_start = (self.view_start + seconds).clamp(0.0, (self.duration - len).max(0.0));
     }
 
+    fn frame_dur(&self) -> f64 {
+        1.0 / self.fps
+    }
+
     fn end_visual(&mut self) {
-        if let Some(anchor) = self.visual.take() {
+        if let Mode::Visual { anchor } = self.mode {
+            self.mode = Mode::Normal;
             self.marks.add(Range::new(anchor, self.pos));
+        }
+    }
+
+    /// Where the playhead sits while editing an edge: the first kept frame, or the last one.
+    fn edge_view(&self, index: usize, start: bool) -> f64 {
+        let r = self.marks.ranges()[index];
+        if start { r.start } else { (r.end - self.frame_dur()).max(r.start) }
+    }
+
+    fn enter_insert(&mut self) {
+        let Some(index) = self.marks.index_at(self.pos) else {
+            self.toast("No selection under the playhead", true);
+            return;
+        };
+        self.mpv.set_pause(true);
+        self.marks.begin_edit();
+        self.edit_edge(index, true);
+    }
+
+    fn edit_edge(&mut self, index: usize, start: bool) {
+        self.mode = Mode::Insert { index, start };
+        self.seek(self.edge_view(index, start));
+    }
+
+    fn exit_insert(&mut self) {
+        if let Mode::Insert { .. } = self.mode {
+            self.marks.end_edit();
+            self.mode = Mode::Normal;
+        }
+    }
+
+    fn jump_selection(&mut self, forward: bool) {
+        let eps = self.frame_dur() / 2.0;
+        let pos = self.pos;
+        let mut starts = self.marks.ranges().iter().map(|r| r.start);
+        let target = if forward { starts.find(|&s| s > pos + eps) } else { starts.rev().find(|&s| s < pos - eps) };
+        if let Some(t) = target {
+            self.seek(t);
         }
     }
 
@@ -211,10 +267,13 @@ impl App {
     }
 
     fn ask_save(&mut self) {
-        self.end_visual();
-        if self.marks.is_empty() {
-            self.toast("Nothing marked: press v to select what to keep", true);
-            return;
+        let eps = self.frame_dur() / 2.0;
+        match self.marks.ranges() {
+            [] => return self.toast("Nothing selected: press v to select what to keep", true),
+            [r] if r.start <= eps && r.end >= self.duration - eps => {
+                return self.toast("Nothing trimmed yet", true);
+            }
+            _ => {}
         }
         self.confirm = Some(Confirm { sibling: export::sibling_path(&self.path), overwrite: false });
     }
@@ -297,9 +356,8 @@ impl App {
             }
             if let Some(confirm) = &mut self.confirm {
                 match ev {
-                    Event::Key { key: Key::K | Key::ArrowUp, pressed: true, .. } => confirm.overwrite = true,
-                    Event::Key { key: Key::J | Key::ArrowDown, pressed: true, .. } => confirm.overwrite = false,
-                    Event::Key { key: Key::Tab, pressed: true, .. } => confirm.overwrite = !confirm.overwrite,
+                    Event::Key { key: Key::K, pressed: true, .. } => confirm.overwrite = true,
+                    Event::Key { key: Key::J, pressed: true, .. } => confirm.overwrite = false,
                     Event::Key { key: Key::Enter, pressed: true, .. } => self.start_export(ctx),
                     Event::Key { key: Key::Escape, pressed: true, .. } => self.confirm = None,
                     _ => {}
@@ -307,18 +365,20 @@ impl App {
                 continue;
             }
             match ev {
-                Event::Key { key, pressed: true, modifiers, .. } => {
+                Event::Key { key, pressed: true, repeat: false, modifiers, .. } => {
                     let ctrl = modifiers.ctrl || modifiers.command;
-                    match key {
-                        Key::Space => self.mpv.command(&["cycle", "pause"]),
-                        Key::Escape | Key::Enter => self.end_visual(),
-                        Key::R if ctrl => {
-                            self.marks.redo();
+                    match (self.mode, key) {
+                        (Mode::Normal | Mode::Visual { .. }, Key::Space) if !ctrl => {
+                            self.mpv.command(&["cycle", "pause"]);
+                        }
+                        (Mode::Visual { .. }, Key::Escape | Key::Enter) => self.end_visual(),
+                        (Mode::Insert { .. }, Key::Escape) => self.exit_insert(),
+                        (Mode::Normal, Key::R) if ctrl => {
+                            if !self.marks.redo() {
+                                self.toast("Already at newest change", true);
+                            }
                         }
                         _ => {}
-                    }
-                    if key != Key::G {
-                        self.pending_g = false;
                     }
                 }
                 Event::Text(text) => {
@@ -335,32 +395,35 @@ impl App {
     }
 
     fn handle_char(&mut self, c: char) {
-        let was_g = std::mem::take(&mut self.pending_g);
-        match c {
-            ',' => self.mpv.command(&["frame-back-step"]),
-            '.' => self.mpv.command(&["frame-step"]),
-            'v' => match self.visual {
-                Some(_) => self.end_visual(),
-                None => self.visual = Some(self.pos),
-            },
-            'x' | 'd' => {
-                if self.visual.take().is_none() && !self.marks.remove_at(self.pos) {
-                    self.toast("No mark under the playhead", true);
+        match (self.mode, c) {
+            (_, '+') => self.set_zoom(self.zoom * ZOOM_STEP),
+            (_, '-') => self.set_zoom(self.zoom / ZOOM_STEP),
+            (Mode::Visual { .. }, 'v') => self.end_visual(),
+            (Mode::Insert { index, .. }, '$') => self.edit_edge(index, false),
+            (Mode::Insert { index, .. }, '^') => self.edit_edge(index, true),
+            (Mode::Normal, 'v') => self.mode = Mode::Visual { anchor: self.pos },
+            (Mode::Normal, 'i') => self.enter_insert(),
+            (Mode::Normal, 'c') => {
+                if !self.marks.split(self.pos, self.frame_dur()) {
+                    self.toast("Move the playhead inside a selection to split it", true);
                 }
             }
-            'u' => {
+            (Mode::Normal, 'w') => self.jump_selection(true),
+            (Mode::Normal, 'b') => self.jump_selection(false),
+            (Mode::Normal, '^') => self.seek(0.0),
+            (Mode::Normal, '$') => self.seek(self.duration),
+            (Mode::Normal, 'x' | 'd') => {
+                if !self.marks.remove_at(self.pos) {
+                    self.toast("No selection under the playhead", true);
+                }
+            }
+            (Mode::Normal, 'u') => {
                 if !self.marks.undo() {
                     self.toast("Already at oldest change", true);
                 }
             }
-            'g' if was_g => self.seek(0.0),
-            'g' => self.pending_g = true,
-            '0' => self.seek(0.0),
-            'G' | '$' => self.seek(self.duration),
-            '+' | '=' => self.set_zoom(self.zoom * ZOOM_STEP),
-            '-' | '_' => self.set_zoom(self.zoom / ZOOM_STEP),
-            's' => self.ask_save(),
-            'y' => self.copy_to_clipboard(),
+            (Mode::Normal, 's') => self.ask_save(),
+            (Mode::Normal, 'y') => self.copy_to_clipboard(),
             _ => {}
         }
     }
@@ -416,16 +479,15 @@ impl App {
         }
     }
 
-    /// Holding h/l (or the arrows) slides the playhead across a third of the visible timeline per second.
+    /// Holding h/l slides the playhead (or, in insert mode, the selected edge)
+    /// across a third of the visible timeline per second.
     fn slide(&mut self, ctx: &egui::Context) {
         let dir = ctx.input(|i| {
-            let held = |keys: [Key; 2]| keys.iter().any(|k| i.key_down(*k));
-            let dir = if i.modifiers.ctrl || i.modifiers.alt {
+            if i.modifiers.ctrl || i.modifiers.alt {
                 0.0
             } else {
-                f64::from(held([Key::L, Key::ArrowRight]) as u8) - f64::from(held([Key::H, Key::ArrowLeft]) as u8)
-            };
-            dir
+                f64::from(i.key_down(Key::L) as u8) - f64::from(i.key_down(Key::H) as u8)
+            }
         });
         let blocked = self.confirm.is_some() || self.export.is_some() || self.duration <= 0.0;
         if dir != 0.0 && !blocked {
@@ -439,7 +501,15 @@ impl App {
             };
             let dt = now.duration_since(last).as_secs_f64().min(0.1);
             self.slide = Some((resume, now));
-            self.seek(self.pos + dir * self.view_len() / 3.0 * dt);
+            let delta = dir * self.view_len() / 3.0 * dt;
+            if let Mode::Insert { index, start } = self.mode {
+                let r = self.marks.ranges()[index];
+                let edge = if start { r.start } else { r.end };
+                self.marks.set_edge(index, start, edge + delta, self.frame_dur(), self.duration);
+                self.seek(self.edge_view(index, start));
+            } else {
+                self.seek(self.pos + delta);
+            }
             ctx.request_repaint();
         } else if let Some((resume, _)) = self.slide.take() {
             self.seek(self.pos);
@@ -498,11 +568,18 @@ impl App {
             && let Some(origin) = ui.ctx().input(|i| i.pointer.press_origin())
         {
             let shift = ui.ctx().input(|i| i.modifiers.shift);
-            self.drag = Some(match edge_hit(self, origin.x) {
+            let drag = match edge_hit(self, origin.x) {
                 Some((index, start_side)) if !shift => Drag::Edge { index, start_side },
                 _ if shift => Drag::Create { anchor: self.time_at(rect, origin.x) },
                 _ => Drag::Scrub,
-            });
+            };
+            if !matches!(drag, Drag::Scrub) {
+                self.exit_insert();
+            }
+            if matches!(drag, Drag::Edge { .. }) {
+                self.marks.begin_edit();
+            }
+            self.drag = Some(drag);
         }
         if let Some(p) = resp.interact_pointer_pos() {
             let t = self.time_at(rect, p.x);
@@ -513,9 +590,7 @@ impl App {
                     }
                 }
                 Some(Drag::Edge { index, start_side }) => {
-                    let r = self.marks.ranges()[index];
-                    self.drag_preview =
-                        Some(if start_side { Range::new(t.min(r.end), r.end) } else { Range::new(r.start, t.max(r.start)) });
+                    self.marks.set_edge(index, start_side, t, self.frame_dur(), self.duration);
                 }
                 Some(Drag::Create { anchor }) => self.drag_preview = Some(Range::new(anchor, t)),
                 None => {}
@@ -523,7 +598,7 @@ impl App {
         }
         if resp.drag_stopped() {
             match (self.drag.take(), self.drag_preview.take()) {
-                (Some(Drag::Edge { index, .. }), Some(r)) => self.marks.replace(index, r),
+                (Some(Drag::Edge { .. }), _) => self.marks.end_edit(),
                 (Some(Drag::Create { .. }), Some(r)) => self.marks.add(r),
                 _ => {}
             }
@@ -546,29 +621,14 @@ impl App {
 
     /// Ranges to show as kept, including the in-progress selection.
     fn shown_ranges(&self) -> (Vec<Range>, Option<Range>) {
-        let selection = self.visual.map(|a| Range::new(a, self.pos)).or(match self.drag {
-            Some(Drag::Create { .. }) => self.drag_preview,
+        let selection = match (self.mode, &self.drag) {
+            (Mode::Visual { anchor }, _) => Some(Range::new(anchor, self.pos)),
+            (_, Some(Drag::Create { .. })) => self.drag_preview,
             _ => None,
-        });
-        let base = match (&self.drag, self.drag_preview) {
-            (Some(Drag::Edge { index, .. }), Some(r)) => {
-                let mut rest = Marks::default();
-                for (i, x) in self.marks.ranges().iter().enumerate() {
-                    if i != *index {
-                        rest.add(*x);
-                    }
-                }
-                rest.preview(r)
-            }
-            _ => self.marks.ranges().to_vec(),
         };
-        let mut tmp = Marks::default();
-        for r in &base {
-            tmp.add(*r);
-        }
         match selection {
-            Some(s) if s.len() > 0.0 => (tmp.preview(s), Some(s)),
-            _ => (base, selection),
+            Some(s) if s.len() > 0.0 => (self.marks.preview(s), Some(s)),
+            _ => (self.marks.ranges().to_vec(), selection),
         }
     }
 
@@ -609,6 +669,11 @@ impl App {
                     continue;
                 }
                 let r = Rect::from_x_y_ranges(x0.max(rect.left())..=x1.min(rect.right()), rect.y_range());
+                let inset = |edge: f32, outer: f32| if (edge - outer).abs() < 0.5 { 0.0 } else { 1.5 };
+                let r = Rect::from_x_y_ranges(
+                    r.left() + inset(r.left(), rect.left())..=r.right() - inset(r.right(), rect.right()),
+                    rect.y_range(),
+                );
                 painter.rect_stroke(r, edge_radius(r, rect), Stroke::new(2.5, ACCENT), StrokeKind::Inside);
             }
         }
@@ -628,6 +693,15 @@ impl App {
             painter.line_segment([pos2(x, top), pos2(x, rect.bottom() + 6.0)], Stroke::new(3.0, Color32::from_black_alpha(120)));
             painter.line_segment([pos2(x, top), pos2(x, rect.bottom() + 6.0)], Stroke::new(2.0, Color32::WHITE));
             painter.circle_filled(pos2(x, top), 5.0, Color32::WHITE);
+        }
+
+        if let Mode::Insert { index, start } = self.mode
+            && let Some(r) = self.marks.ranges().get(index)
+        {
+            let x = self.x_at(rect, if start { r.start } else { r.end });
+            let bar = Rect::from_x_y_ranges(x - 2.5..=x + 2.5, rect.top() - 8.0..=rect.bottom() + 8.0);
+            painter.rect_filled(bar.expand(1.5), CornerRadius::same(3), Color32::from_black_alpha(160));
+            painter.rect_filled(bar, CornerRadius::same(2), ACCENT);
         }
     }
 
@@ -687,8 +761,10 @@ impl App {
             right = format!("{:.1}x   {right}", self.zoom);
         }
         shadow_text(painter, pos2(rect.right(), y), Align2::RIGHT_BOTTOM, &right, mono.clone(), Color32::WHITE);
-        let left = if self.visual.is_some() {
+        let left = if let Mode::Visual { .. } = self.mode {
             Some(("-- VISUAL --".to_string(), ACCENT))
+        } else if let Mode::Insert { .. } = self.mode {
+            Some(("-- INSERT --".to_string(), ACCENT))
         } else if !self.marks.is_empty() {
             let n = self.marks.ranges().len();
             Some((

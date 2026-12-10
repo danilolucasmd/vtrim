@@ -2,7 +2,7 @@
 
 A keyboard-first video trimmer for Linux with vim bindings. The whole app is one window: the video fills it and a timeline with frame thumbnails floats at the bottom.
 
-Mark the parts you want to keep, press `s`, and vtrim writes a new file with only those parts joined together. Cuts are frame-accurate and fast: whole keyframe groups are copied untouched and only the partial groups at each cut edge are re-encoded.
+The video opens with one selection covering all of it. Selections are what you keep: shrink, split, add or delete them, press `s`, and vtrim writes a new file with only the selected parts joined together. Cuts are frame-accurate and fast: whole keyframe groups are copied untouched and only the partial groups at each cut edge are re-encoded.
 
 ## Usage
 
@@ -14,21 +14,36 @@ It is meant to be launched from a file manager such as yazi, with the highlighte
 
 ## Keys
 
+### Normal mode
+
 | Key | Action |
 | --- | --- |
 | `space` | Play / pause |
 | `h` / `l` (hold) | Slide the playhead back / forward across a third of the visible timeline per second |
-| `,` / `.` | Previous / next frame |
-| `gg` or `0` | Jump to start |
-| `G` or `$` | Jump to end |
-| `v` | Start a selection; `v`, `enter` or `esc` keeps it |
-| `x` / `d` | Delete the mark under the playhead |
+| `^` / `$` | Jump to the start / end of the video |
+| `w` / `b` | Jump to the start of the next / previous selection |
+| `v` | Visual mode: start a new selection at the playhead |
+| `i` | Insert mode: edit the selection under the playhead |
+| `c` | Split the selection under the playhead in two |
+| `x` / `d` | Delete the selection under the playhead |
 | `u` / `ctrl+r` | Undo / redo |
 | `+` / `-` | Zoom the timeline in / out around the playhead |
 | `s` | Save: pick Override or Save as `name (1).ext` with `j` / `k`, confirm with `enter`, cancel with `esc` |
 | `y` | Copy the open video file to the clipboard |
 
-Marks never nest. Selecting over an existing mark extends it, and a selection fully inside one does nothing.
+### Visual mode
+
+Moving with `h` / `l` extends the new selection; `v`, `enter` or `esc` keeps it. Selections never nest: a new one that overlaps others joins them, and one fully inside another does nothing.
+
+### Insert mode
+
+| Key | Action |
+| --- | --- |
+| `h` / `l` (hold) | Move the active edge; the video shows the frame at that edge |
+| `^` / `$` | Switch to the start / end edge |
+| `esc` | Back to normal mode |
+
+Edges stop at neighbouring selections instead of merging into them.
 
 ## Mouse
 
