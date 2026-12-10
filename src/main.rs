@@ -322,7 +322,8 @@ impl App {
     /// Where playback should continue from `t`: `t` itself if kept, else the next selection.
     fn playable_from(&self, t: f64) -> Option<f64> {
         let fd = self.frame_dur();
-        match self.kept_until(t) {
+        // The frame mpv lands on can start just before the selection it was sent to.
+        match self.kept_until(t).or_else(|| self.kept_until(t + fd / 2.0)) {
             Some(end) if t + 1.5 * fd < end => Some(t),
             _ => self.marks.ranges().iter().map(|r| r.start).find(|&s| s > t + fd / 2.0),
         }
