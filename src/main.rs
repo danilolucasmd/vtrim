@@ -275,7 +275,7 @@ impl App {
             }
             _ => {}
         }
-        self.confirm = Some(Confirm { sibling: export::sibling_path(&self.path), overwrite: false });
+        self.confirm = Some(Confirm { sibling: export::sibling_path(&self.path), overwrite: true });
     }
 
     fn start_export(&mut self, ctx: &egui::Context) {
